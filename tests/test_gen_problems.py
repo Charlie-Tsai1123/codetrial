@@ -1,6 +1,7 @@
 import importlib.util
 import io
 import json
+import sys
 import tempfile
 import unittest
 from contextlib import contextmanager
@@ -24,6 +25,16 @@ CARDS_SPEC = importlib.util.spec_from_file_location(
 CARDS = importlib.util.module_from_spec(CARDS_SPEC)
 assert CARDS_SPEC.loader
 CARDS_SPEC.loader.exec_module(CARDS)
+
+
+BOUNDARIES_SPEC = importlib.util.spec_from_file_location(
+    "_codetrial_reference_boundaries",
+    ROOT / "tests/reference_boundaries.py",
+)
+assert BOUNDARIES_SPEC and BOUNDARIES_SPEC.loader
+BOUNDARIES = importlib.util.module_from_spec(BOUNDARIES_SPEC)
+sys.modules[BOUNDARIES_SPEC.name] = BOUNDARIES
+BOUNDARIES_SPEC.loader.exec_module(BOUNDARIES)
 
 
 class ProblemMetadataGeneratorTests(unittest.TestCase):
@@ -1953,6 +1964,11 @@ class ReferenceTests(unittest.TestCase):
     def test_references_refuse_non_integer_and_out_of_range_values(self):
         source = GEN.read_json(GEN.JUDGE_SOURCE)
 
+        problems = GEN.read_json(GEN.ROOT / "problem-bank" / "problems.json")
+        if isinstance(problems, dict):
+            problems = problems["problems"]
+        problems = {problem["id"]: problem for problem in problems}
+
         # Older references awaiting stricter validation in #1020.
         legacy_integer_judges = {
             "best-time-to-buy-and-sell-stock",
@@ -2030,14 +2046,38 @@ class ReferenceTests(unittest.TestCase):
                         mutated[index] = replacement
                         yield (index, *position), kind, mutated
 
-        def mutations(judge_id):
+        def numeric_bounds(judge_id):
+            judge = source[judge_id]
+            problem = problems.get(judge_id)
+
+            if problem is None:
+                return
+
+            for constraint in problem["constraints"]:
+                bound = BOUNDARIES.parse_numeric_bound(constraint, judge)
+                if bound is not None and bound.target != "length":
+                    yield constraint, bound
+
+        def mutations(judge_id, *, bounds=()):
             for number, case in enumerate(source[judge_id]["cases"], start=1):
                 for position, kind, args in variants(case["input"]):
                     yield number, position, kind, args
 
+                for constraint, bound in bounds:
+                    for side, position, args in BOUNDARIES.boundary_mutations(
+                        bound, case["input"]
+                    ):
+                        yield (
+                            number,
+                            position,
+                            f"{constraint}: {side}",
+                            args,
+                        )
+
         for judge_id in sorted(integer_judges - legacy_integer_judges):
+            bounds = tuple(numeric_bounds(judge_id))
             with self._reference_checker(source, judge_id) as check:
-                for number, position, kind, args in mutations(judge_id):
+                for number, position, kind, args in mutations(judge_id, bounds=bounds):
                     with self.subTest(
                         judge_id=judge_id,
                         case=number,
